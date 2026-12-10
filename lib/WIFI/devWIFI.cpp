@@ -116,7 +116,33 @@ static UpdateWrapper updater = UpdateWrapper();
 WiFiUDP mavlinkUDP;
 
 IPAddress gcsIP;
+uint16_t gcsPort = 0;
 bool gcsIPSet = false;
+unsigned long lastGcsPacketMs = 0;
+
+static bool getMavlinkRemote(IPAddress &remote, uint16_t &port)
+{
+  if (gcsIPSet)
+  {
+    remote = gcsIP;
+    port = gcsPort ? gcsPort : config.GetMavlinkSendPort();
+    return true;
+  }
+
+  port = config.GetMavlinkSendPort();
+  WiFiMode_t mode = WiFi.getMode();
+  if (mode == WIFI_AP || mode == WIFI_AP_STA)
+  {
+    remote = apBroadcast;
+    return true;
+  }
+  if (mode == WIFI_STA && WiFi.status() == WL_CONNECTED)
+  {
+    remote = WiFi.broadcastIP();
+    return true;
+  }
+  return false;
+}
 #endif
 
 #if defined(TARGET_TX_BACKPACK)
@@ -605,6 +631,8 @@ static void WebUpdateSetMavLink(AsyncWebServerRequest *request)
 
     // Restart MavLink UDP service
     mavlinkUDP.stop();
+    gcsIPSet = false;
+    gcsPort = 0;
     mavlinkUDP.begin(config.GetMavlinkListenPort());
 
     String response = F(
@@ -880,60 +908,97 @@ static void HandleWebUpdate()
   #if defined(MAVLINK_ENABLED)
     if (wifiService == WIFI_SERVICE_MAVLINK_TX)
     {
+      // Revert to broadcast if the GCS stops sending packets so a new GCS or IP/port can discover us
+      if (gcsIPSet && (now - lastGcsPacketMs) > MAVLINK_GCS_TIMEOUT_MS)
+      {
+        gcsIPSet = false;
+        gcsPort = 0;
+      }
+
       // Dump the mavlink_to_gcs_buf to the GCS
       static unsigned long last_mavlink_to_gcs_dump = 0;
+      static unsigned long last_radio_status_beacon = 0;
+      static bool beacon_sent = false;
 
       bool thresholdExceeded = mavlink.GetQueuedMsgCount() > MAVLINK_BUF_THRESHOLD; // msg queue is full enough
-      bool timeoutExceeded = mavlink.GetQueuedMsgCount() > 0 && (millis() - last_mavlink_to_gcs_dump) > MAVLINK_BUF_TIMEOUT; // queue hasn't been flushed in a while
+      bool timeoutExceeded = mavlink.GetQueuedMsgCount() > 0 && (now - last_mavlink_to_gcs_dump) > MAVLINK_BUF_TIMEOUT; // queue hasn't been flushed in a while
       if (thresholdExceeded || timeoutExceeded)
       {
-        // If we've set the remote IP, use that. Otherwise, we need to broadcast to find our GCS so it can send us heartbeats and we can know its IP
+        // If we've set the remote IP/port, use that. Otherwise broadcast so our GCS can discover us and send heartbeats
         IPAddress remote;
-
-        // If we have a GCS IP, use that
-        if (gcsIPSet)
+        uint16_t port;
+        if (getMavlinkRemote(remote, port))
         {
-          remote = gcsIP;
-        }
-        // otherwise if we're in AP mode, broadcast to the AP subnet
-        else if (WiFi.getMode() == WIFI_AP || WiFi.getMode() == WIFI_AP_STA)
-        {
-          remote = apBroadcast;
-        }
-        // otherwise broadcast to the station subnet
-        else
-        {
-          remote = WiFi.broadcastIP();
-        }
-
-        mavlinkUDP.beginPacket(remote, config.GetMavlinkSendPort());
-        mavlink_message_t* msgQueue = mavlink.GetQueuedMsgs();
-        for (uint8_t i = 0; i < mavlink.GetQueuedMsgCount(); i++)
-        {
-          uint8_t buf[MAVLINK_MAX_PACKET_LEN];
-          uint16_t len = mavlink_msg_to_send_buffer(buf, &msgQueue[i]);
-          size_t sent = mavlinkUDP.write(buf, len);
-          if (sent < len)
+          if (mavlinkUDP.beginPacket(remote, port))
           {
-            break;
+            mavlink_message_t* msgQueue = mavlink.GetQueuedMsgs();
+            for (uint8_t i = 0; i < mavlink.GetQueuedMsgCount(); i++)
+            {
+              uint8_t buf[MAVLINK_MAX_PACKET_LEN];
+              uint16_t len = mavlink_msg_to_send_buffer(buf, &msgQueue[i]);
+              size_t sent = mavlinkUDP.write(buf, len);
+              if (sent < len)
+              {
+                break;
+              }
+            }
+            mavlinkUDP.endPacket();
           }
         }
-        mavlinkUDP.endPacket();
         mavlink.ResetQueuedMsgCount();
-        last_mavlink_to_gcs_dump = millis();
+        last_mavlink_to_gcs_dump = now;
+      }
+
+      // Broadcast RADIO_STATUS at 1 Hz while TX downlink is idle so passive UDP GCS listeners
+      // discover the backpack, send GCS heartbeats, and wake standalone TX modules out of noCrossfire
+      bool downlinkIdle = !mavlink.HasReceivedDownlink() || (now - mavlink.GetLastDownlinkMs()) >= MAVLINK_DOWNLINK_IDLE_MS;
+      if (downlinkIdle && (!beacon_sent || (now - last_radio_status_beacon) >= MAVLINK_BEACON_INTERVAL_MS))
+      {
+        IPAddress remote;
+        uint16_t port;
+        if (getMavlinkRemote(remote, port))
+        {
+          uint8_t buf[MAVLINK_MAX_PACKET_LEN];
+          uint16_t len = mavlink.BuildRadioStatusBeacon(buf);
+          if (mavlinkUDP.beginPacket(remote, port))
+          {
+            mavlinkUDP.write(buf, len);
+            mavlinkUDP.endPacket();
+          }
+          last_radio_status_beacon = now;
+          beacon_sent = true;
+        }
       }
 
       // Check if we have MAVLink UDP data to send over UART
-      if (wifiService == WIFI_SERVICE_MAVLINK_TX)
+      int packetSize = mavlinkUDP.parsePacket();
+      if (packetSize > 0)
       {
-        uint16_t packetSize = mavlinkUDP.parsePacket();
-        if (packetSize)
+        IPAddress senderIP = mavlinkUDP.remoteIP();
+        uint16_t senderPort = mavlinkUDP.remotePort();
+        uint8_t buf[MAVLINK_MAX_PACKET_LEN];
+        bool validMavlink = false;
+        int remaining = packetSize;
+        while (remaining > 0)
         {
-          gcsIP = mavlinkUDP.remoteIP(); // store the IP of the GCS so we can send to it directly
+          int toRead = min(remaining, (int)sizeof(buf));
+          int len = mavlinkUDP.read(buf, toRead);
+          if (len <= 0)
+          {
+            break;
+          }
+          remaining -= len;
+          if (mavlink.ProcessMAVLinkFromGCS(buf, (uint16_t)len))
+          {
+            validMavlink = true;
+          }
+        }
+        if (validMavlink)
+        {
+          gcsIP = senderIP; // store the IP and port of the GCS so we can send to it directly
+          gcsPort = senderPort;
           gcsIPSet = true;
-          uint8_t buf[MAVLINK_MAX_PACKET_LEN];
-          mavlinkUDP.read(buf, packetSize);
-          mavlink.ProcessMAVLinkFromGCS(buf, packetSize);
+          lastGcsPacketMs = now;
         }
       }
     }

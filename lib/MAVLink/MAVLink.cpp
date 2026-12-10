@@ -40,14 +40,17 @@ MAVLink::ProcessMAVLinkFromTX(uint8_t c)
         mavlink_to_gcs_buf[mavlink_to_gcs_buf_count] = msg;
         mavlink_to_gcs_buf_count++;
         mavlink_stats.packets_downlink++;
+        lastDownlinkMs = millis();
+        hasDownlink = true;
     }
 }
 
-void
+bool
 MAVLink::ProcessMAVLinkFromGCS(uint8_t *data, uint16_t len)
 {
     mavlink_status_t status;
     mavlink_message_t msg;
+    bool receivedPacket = false;
 
     for (uint16_t i = 0; i < len; i++)
     {
@@ -55,10 +58,29 @@ MAVLink::ProcessMAVLinkFromGCS(uint8_t *data, uint16_t len)
         {
             // Send the message to the tx uart
             uint8_t buf[MAVLINK_MAX_PACKET_LEN];
-            uint16_t len = mavlink_msg_to_send_buffer(buf, &msg);
-            Serial.write(buf, len);
+            uint16_t msgLen = mavlink_msg_to_send_buffer(buf, &msg);
+            Serial.write(buf, msgLen);
             mavlink_stats.packets_uplink++;
+            receivedPacket = true;
         }
     }
+    return receivedPacket;
+}
+
+uint16_t
+MAVLink::BuildRadioStatusBeacon(uint8_t *buf)
+{
+    mavlink_radio_status_t radio_status = {};
+    radio_status.rxerrors = (uint16_t)min(mavlink_stats.drops_downlink, (uint32_t)UINT16_MAX);
+    radio_status.fixed = (uint16_t)min(mavlink_stats.overflows_downlink, (uint32_t)UINT16_MAX);
+    radio_status.rssi = 0;
+    radio_status.remrssi = 0;
+    radio_status.txbuf = (uint8_t)(((MAVLINK_BUF_SIZE - mavlink_to_gcs_buf_count) * 100U) / MAVLINK_BUF_SIZE);
+    radio_status.noise = 0;
+    radio_status.remnoise = 0;
+
+    mavlink_message_t msg;
+    mavlink_msg_radio_status_encode_chan(255, MAV_COMP_ID_UDP_BRIDGE, MAVLINK_COMM_0, &msg, &radio_status);
+    return mavlink_msg_to_send_buffer(buf, &msg);
 }
 #endif
