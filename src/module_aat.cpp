@@ -26,9 +26,10 @@ static void calcDistAndAzimuth(int32_t srcLat, int32_t srcLon, int32_t dstLat, i
 
     // Have to use doubles for at least some of these, due to short distances getting rounded
     // particularly cos(deltaLon) for <2000 m rounds to 1.0000000000
-    double deltaLon = DEG2RAD((float)(dstLon - srcLon) / 1e7);
-    double thetaA = DEG2RAD((float)srcLat / 1e7);
-    double thetaB = DEG2RAD((float)dstLat / 1e7);
+    // and subtraction in double due to overflow around antimeridian
+    double deltaLon = DEG2RAD(((double)dstLon - srcLon) / 1e7);
+    double thetaA = DEG2RAD(srcLat / 1e7);
+    double thetaB = DEG2RAD(dstLat / 1e7);
     double cosThetaA = cos(thetaA);
     double cosThetaB = cos(thetaB);
     double sinThetaA = sin(thetaA);
@@ -39,7 +40,9 @@ static void calcDistAndAzimuth(int32_t srcLat, int32_t srcLon, int32_t dstLat, i
     if (out_dist)
     {
         const double R = 6371e3;
-        double dist = acos(sinThetaA * sinThetaB + cosThetaA * cosThetaB * cosDeltaLon) * R;
+        // Rounding again can cause cosC to be slightly above 1.0 that could cause a NaN from acos()
+        double cosC = sinThetaA * sinThetaB + cosThetaA * cosThetaB * cosDeltaLon;
+        double dist = acos(constrain(cosC, -1.0, 1.0)) * R;
         *out_dist = (uint32_t)dist;
     }
 
@@ -48,8 +51,8 @@ static void calcDistAndAzimuth(int32_t srcLat, int32_t srcLon, int32_t dstLat, i
         double X = cosThetaB * sinDeltaLon;
         double Y = cosThetaA * sinThetaB - sinThetaA * cosThetaB * cosDeltaLon;
 
-        // Convert to degrees, normalized to 0-360
-        uint32_t hdg = RAD2DEG(atan2(X, Y));
+        // Convert to degrees, normalized to 0-359
+        int32_t hdg = lround(RAD2DEG(atan2(X, Y)));
         *out_azimuth = (hdg + 360) % 360;
     }
 }
