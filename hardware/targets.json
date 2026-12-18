@@ -522,6 +522,17 @@
             }
         }
     },
+    "senduwing": {
+        "name": "Senduwing",
+        "txbp": {
+            "h17": {
+                "product_name": "Senduwing H17 Internal 2.4GHz TX",
+                "firmware": "ESP32C3_TX_Backpack",
+                "platform": "esp32-c3",
+                "upload_methods": ["etx", "wifi"]
+            }
+        }
+    },
     "fusion": {
         "name": "Fusion VRX",
         "vrx": {
