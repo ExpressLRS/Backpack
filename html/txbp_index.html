@@ -97,6 +97,23 @@
 					<br>
 					<a id="access" href="#" class="mui-btn mui-btn--primary">Disconnect</a>
 				</div>
+
+				<div id="espnowlrpanel" style="display:none;" class="mui-panel">
+					<h2>ESP-NOW Range</h2>
+					Use the WiFi LR (long range) PHY for ESP-NOW. <b>Every ESP32 backpack in the bind group
+					must have this enabled</b>: a peer without LR can't decode LR frames at all. Channel
+					changes, DVR REC, VRx WiFi mode and bind commands are also sent at the normal rate so
+					peers that can't do LR (e.g. ESP8285) still get them. Requires a restart to take effect.
+					<form action="/setespnowlr" id="setespnowlr" method="POST" class="mui-form">
+						<div class="mui-checkbox">
+							<label>
+								<input id="espnow_lr" type="checkbox" name="lr">
+								Enable WiFi LR mode
+							</label>
+						</div>
+						<input type="submit" value="Save &amp; Restart" class="mui-btn mui-btn--primary">
+					</form>
+				</div>
 			</div>
 
 			<div class="mui-tabs__pane" id="pane-justified-4">

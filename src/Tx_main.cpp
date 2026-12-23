@@ -74,6 +74,26 @@ void sendMSPViaWiFiUDP(mspPacket_t *packet);
 // https://rntlab.com/question/espnow-peer-interface-is-invalid/
 esp_now_peer_info_t peerInfo;
 esp_now_peer_info_t bindingInfo;
+
+// Given by the ESP-NOW send callback once a frame has actually left the radio
+SemaphoreHandle_t espnowSendDone;
+
+void OnDataSent(const uint8_t * mac_addr, esp_now_send_status_t status)
+{
+  xSemaphoreGive(espnowSendDone);
+}
+
+// esp_now_send() only queues the frame, and the PHY rate is applied when it is
+// transmitted. Wait for it to go out before the caller changes the rate again.
+void sendEspnowAndWait(const uint8_t *destAddress, const uint8_t *data, uint8_t len)
+{
+  xSemaphoreTake(espnowSendDone, 0); // drop any stale completion
+  if (esp_now_send(destAddress, data, len) == ESP_OK)
+  {
+    // timeout so a lost callback can't stall the serial link to the TX module
+    xSemaphoreTake(espnowSendDone, pdMS_TO_TICKS(50));
+  }
+}
 #endif
 
 void RebootIntoWifi(wifi_service_t service = WIFI_SERVICE_UPDATE)
@@ -281,13 +301,31 @@ void sendMSPViaEspnow(mspPacket_t *packet)
     return;
   }
 
-  if (packet->function == MSP_ELRS_BIND)
+  const uint8_t *destAddress = (packet->function == MSP_ELRS_BIND) ? bindingAddress : firmwareOptions.uid;
+
+#if defined(PLATFORM_ESP32)
+  // LR is a different PHY modulation, not just a slower rate: a peer that
+  // can't do LR (e.g. an ESP8285 backpack) can't decode an LR frame. Channel
+  // changes, DVR REC, VRx WiFi mode and binding are also sent at the normal
+  // rate so those peers still get them; everything else goes out in LR only.
+  if (config.GetEspnowLR())
   {
-    esp_now_send(bindingAddress, (uint8_t *) &nowDataOutput, packetSize); // Send Bind packet with the broadcast address
+    if (packet->function == MSP_SET_VTX_CONFIG ||
+        packet->function == MSP_ELRS_BACKPACK_SET_RECORDING_STATE ||
+        packet->function == MSP_ELRS_SET_VRX_BACKPACK_WIFI_MODE ||
+        packet->function == MSP_ELRS_BIND)
+    {
+      esp_wifi_config_espnow_rate(WIFI_IF_STA, WIFI_PHY_RATE_1M_L);
+      sendEspnowAndWait(destAddress, nowDataOutput, packetSize);
+      esp_wifi_config_espnow_rate(WIFI_IF_STA, WIFI_PHY_RATE_LORA_500K);
+    }
+    // LR-only packets wait too, so none is still queued at the next rate change
+    sendEspnowAndWait(destAddress, nowDataOutput, packetSize);
   }
   else
+#endif
   {
-    esp_now_send(firmwareOptions.uid, (uint8_t *) &nowDataOutput, packetSize);
+    esp_now_send((uint8_t *) destAddress, (uint8_t *) &nowDataOutput, packetSize);
   }
 
   blinkLED();
@@ -385,6 +423,9 @@ void setup()
 #endif
   Serial.setRxBufferSize(4096);
   Serial.begin(460800);
+#if defined(PLATFORM_ESP32)
+  espnowSendDone = xSemaphoreCreateBinary();
+#endif
 
   options_init();
 
@@ -439,9 +480,18 @@ void setup()
         DBGLN("ESP-NOW failed to add binding peer");
         return;
       }
+      // Optional WiFi LR (long range) PHY rate for ESP-NOW, enabled from the
+      // web UI. Every ESP32 backpack in the bind group must enable it too.
+      if (config.GetEspnowLR())
+      {
+        esp_wifi_config_espnow_rate(WIFI_IF_STA, WIFI_PHY_RATE_LORA_500K);
+      }
     #endif
 
     esp_now_register_recv_cb(OnDataRecv);
+    #if defined(PLATFORM_ESP32)
+      esp_now_register_send_cb(OnDataSent);
+    #endif
   }
 
   devicesStart();

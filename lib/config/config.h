@@ -7,8 +7,8 @@
 #define VRX_BACKPACK_CONFIG_MAGIC   (0b10U << 30)
 #define TIMER_BACKPACK_CONFIG_MAGIC (0b11U << 30)
 
-#define TX_BACKPACK_CONFIG_VERSION      4
-#define VRX_BACKPACK_CONFIG_VERSION     5
+#define TX_BACKPACK_CONFIG_VERSION      5
+#define VRX_BACKPACK_CONFIG_VERSION     6
 #define TIMER_BACKPACK_CONFIG_VERSION   3
 
 
@@ -36,6 +36,7 @@ typedef struct {
     telem_mode_t      telemMode;
     uint16_t          mavlinkListenPort;
     uint16_t          mavlinkSendPort;
+    bool              espnowLR; // force the ESP-NOW PHY rate to WiFi LR (long range)
 } tx_backpack_config_t;
 
 class TxBackpackConfig
@@ -54,6 +55,7 @@ public:
     telem_mode_t GetTelemMode() { return m_config.telemMode; }
     uint16_t GetMavlinkListenPort() const { return m_config.mavlinkListenPort; }
     uint16_t GetMavlinkSendPort() const { return m_config.mavlinkSendPort; }
+    bool     GetEspnowLR() { return m_config.espnowLR; }
 
     // Setters
     void SetStorageProvider(ELRS_EEPROM *eeprom);
@@ -66,6 +68,7 @@ public:
     void SetTelemMode(telem_mode_t mode);
     void SetMavlinkListenPort(uint16_t port);
     void SetMavlinkSendPort(uint16_t port);
+    void SetEspnowLR(bool lr);
 
 private:
     tx_backpack_config_t    m_config;
@@ -87,6 +90,7 @@ typedef struct {
     char        ssid[33];
     char        password[65];
     uint8_t     address[6];
+    bool        espnowLR; // force the ESP-NOW PHY rate to WiFi LR (long range)
 #if defined(HAS_HEADTRACKING)
     int         compassCalibration[3][2];
     float       imuCalibration[3];
@@ -128,12 +132,14 @@ public:
     char    *GetSSID() { return m_config.ssid; }
     char    *GetPassword() { return m_config.password; }
     uint8_t *GetGroupAddress() { return m_config.address; }
+    bool     GetEspnowLR() { return m_config.espnowLR; }
 
     // Setters
     void SetStorageProvider(ELRS_EEPROM *eeprom);
     void SetDefaults();
     void SetBootCount(uint8_t count);
     void SetStartWiFiOnBoot(bool startWifi);
+    void SetEspnowLR(bool lr);
     void SetSSID(const char *ssid);
     void SetPassword(const char *ssid);
     void SetGroupAddress(const uint8_t address[6]);
